@@ -41,6 +41,29 @@ def test_find_unsummarized_picks_up_snapshots(tmp_path):
     assert any(n == "2026-04-18-demo-aaaa.md" for n in names)
 
 
+def test_bias_key_does_not_reopen_files(tmp_path, monkeypatch):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    _fixture(sessions, "a.md", "claude-session", "auto-logged", "one")
+    _fixture(sessions, "b.md", "claude-snapshot", "auto-logged", "one")
+    _fixture(sessions, "c.md", "claude-session", "summarized", "one")
+
+    reads = []
+    read_text = Path.read_text
+
+    def tracked_read(path, *args, **kwargs):
+        if path.parent == sessions:
+            reads.append(path.name)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracked_read)
+    result = json.loads(find_unsummarized_notes(
+        str(tmp_path), "sessions", "demo", aged_threshold_days=90, pin_tags=()
+    ))
+    assert result["unsummarized"] == [str(sessions / "b.md"), str(sessions / "a.md")]
+    assert sorted(reads) == ["a.md", "b.md", "c.md"]
+
+
 def test_find_unsummarized_skips_summarized_snapshots(tmp_path):
     vault = tmp_path / "v"
     sess = vault / "claude-sessions"

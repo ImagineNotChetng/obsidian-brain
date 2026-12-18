@@ -5251,6 +5251,23 @@ def _note_has_inbound_links(basename_stem: str, db_path: str | None = None) -> b
         return True  # conservative: assume referenced on any error
 
 
+def _unsummarized_order_key(content: str, name: str) -> tuple[str, int, str]:
+    """Group notes by session, with snapshots before their parent."""
+    sid = ""
+    typ = ""
+    for line in content.splitlines()[:30]:
+        line = line.strip()
+        if line.startswith("session_id:"):
+            sid = line.split(":", 1)[1].strip().strip('"').strip("'")
+        elif line.startswith("type:"):
+            # Strip both quote styles so `type: "claude-snapshot"` and
+            # `type: 'claude-snapshot'` (both valid YAML) sort correctly
+            # under the snapshot-first bias. Copilot PR #43 round 2
+            # finding — sid-line already strips; type-line didn't.
+            typ = line.split(":", 1)[1].strip().strip('"').strip("'")
+    return (sid, 0 if typ == "claude-snapshot" else 1, name)
+
+
 def find_unsummarized_notes(
     vault_path: str,
     sessions_folder: str,
@@ -5314,7 +5331,7 @@ def find_unsummarized_notes(
     if not sessions_dir.is_dir():
         return json.dumps({"unsummarized": [], "auto_fixed": 0, "skipped_aged": []})
 
-    unsummarized: list[str] = []
+    order_keys: list[tuple[str, int, str]] = []
     skipped_aged: list[str] = []
     auto_fixed = 0
 
@@ -5411,33 +5428,10 @@ def find_unsummarized_notes(
                         skipped_aged.append(str(f))
                         continue
 
-        unsummarized.append(str(f))
+        order_keys.append(_unsummarized_order_key(content, f.name))
 
-    # Ordering bias: within a session_id group, snapshots sort first so the
-    # per-note pipeline summarizes them before the parent session's cohesion
-    # step runs. Advisory only — Section 5's cohesion helper falls back to
-    # raw bodies for snapshots not yet upgraded.
-    def _bias_key(path_str):
-        name = os.path.basename(path_str)
-        try:
-            content = Path(path_str).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return ("", 1, name)
-        sid = ""
-        typ = ""
-        for line in content.splitlines()[:30]:
-            line = line.strip()
-            if line.startswith("session_id:"):
-                sid = line.split(":", 1)[1].strip().strip('"').strip("'")
-            elif line.startswith("type:"):
-                # Strip both quote styles so `type: "claude-snapshot"` and
-                # `type: 'claude-snapshot'` (both valid YAML) sort correctly
-                # under the snapshot-first bias. Copilot PR #43 round 2
-                # finding — sid-line already strips; type-line didn't.
-                typ = line.split(":", 1)[1].strip().strip('"').strip("'")
-        return (sid, 0 if typ == "claude-snapshot" else 1, name)
-
-    unsummarized.sort(key=_bias_key)
+    order_keys.sort()
+    unsummarized = [str(sessions_dir / name) for _, _, name in order_keys]
     return json.dumps({"unsummarized": unsummarized, "auto_fixed": auto_fixed, "skipped_aged": skipped_aged})
 
 
